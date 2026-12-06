@@ -13,9 +13,14 @@ on:
         required: true
         default: true
         type: boolean
+      publish:
+        description: 'Create a draft GitHub Release'
+        required: true
+        default: false
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -103,6 +108,10 @@ jobs:
           git archive --format=zip \
             --output=dist/upstream-source.zip HEAD
 
+          git rev-parse HEAD > dist/upstream-commit.txt
+
+          pacman -Q > dist/dependencies.txt
+
           cat > dist/Start-UxPlay.bat <<'EOF'
           @echo off
           cd /d "%~dp0"
@@ -120,3 +129,93 @@ jobs:
           path: dist/
           compression-level: 6
           retention-days: 90
+
+      - name: Create release ZIP and checksum
+        if: ${{ inputs.publish }}
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:VERSION -notmatch '^v\d+(\.\d+)+$') {
+            throw "Only versioned upstream releases can be published."
+          }
+
+          $zip = "UxPlay-$env:VERSION-Windows-x64.zip"
+
+          Compress-Archive -Path dist/* `
+            -DestinationPath $zip `
+            -CompressionLevel Optimal
+
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Set-Content "$zip.sha256" -Encoding ascii
+
+      - name: Create draft GitHub Release
+        if: ${{ inputs.publish }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          USE_BONJOUR: ${{ inputs.bonjour }}
+          BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          $zip = "UxPlay-$env:VERSION-Windows-x64.zip"
+          $upstreamCommit = (Get-Content dist/upstream-commit.txt).Trim()
+
+          if ($env:USE_BONJOUR -eq "true") {
+            $discovery = "Requires the Bonjour runtime on Windows."
+          } else {
+            $discovery = "Uses internal mDNS discovery."
+          }
+
+          $notes = @"
+          ## UxPlay $env:VERSION - Windows x64
+
+          Unofficial Windows build compiled from the official FDH2/UxPlay source.
+
+          ### Upstream source
+
+          - Version: $env:VERSION
+          - Commit: $upstreamCommit
+          - Source: https://github.com/FDH2/UxPlay/tree/$upstreamCommit
+
+          ### Installation
+
+          1. Download the Windows x64 ZIP.
+          2. Extract the entire archive.
+          3. $discovery
+          4. Run Start-UxPlay.bat.
+          5. Allow access through Windows Firewall on private networks.
+          6. Select Windows AirPlay on your Apple device.
+
+          ### Build information
+
+          - Compiled using GitHub Actions and MSYS2 UCRT64.
+          - Includes GStreamer runtime dependencies.
+          - Includes upstream source and dependency version information.
+          - SHA-256 checksum provided separately.
+          - No modifications to the upstream UxPlay source.
+
+          ### Security
+
+          Authentication is disabled by default. Only use on trusted networks.
+
+          This is an unofficial build and is not affiliated with the UxPlay developers.
+          "@
+
+          gh release view "$env:VERSION" 2>$null
+
+          if ($LASTEXITCODE -eq 0) {
+            throw "Release already exists. Existing release will not be overwritten."
+          }
+
+          gh release create "$env:VERSION" `
+            "$zip" "$zip.sha256" `
+            --title "UxPlay $env:VERSION - Windows x64" `
+            --notes "$notes" `
+            --target "$env:BUILD_COMMIT" `
+            --draft
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release creation failed."
+          }
