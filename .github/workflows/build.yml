@@ -2,6 +2,12 @@ name: Build official UxPlay for Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Official UxPlay release tag'
+        required: true
+        default: 'v1.73.7'
+        type: string
 
 permissions:
   contents: read
@@ -15,7 +21,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: FDH2/UxPlay
-          ref: v1.73.7
+          ref: ${{ inputs.version }}
           persist-credentials: false
 
       - name: Prepare Bonjour build libraries
@@ -95,7 +101,7 @@ jobs:
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
-          name: UxPlay-v1.73.7-Windows-x64
+          name: UxPlay-${{ inputs.version }}-Windows-x64
           path: dist/
           compression-level: 6
           retention-days: 14
