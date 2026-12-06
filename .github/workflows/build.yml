@@ -8,6 +8,11 @@ on:
         required: true
         default: 'v1.73.7'
         type: string
+      bonjour:
+        description: 'Use legacy Bonjour (required before v1.74)'
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -25,6 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Prepare Bonjour build libraries
+        if: ${{ inputs.bonjour }}
         shell: pwsh
         run: |
           vcpkg install mdnsresponder:x64-windows `
@@ -66,10 +72,19 @@ jobs:
 
       - name: Compile UxPlay
         shell: msys2 {0}
+        env:
+          USE_BONJOUR: ${{ inputs.bonjour }}
         run: |
+          args=()
+
+          if [[ "$USE_BONJOUR" == "true" ]]; then
+            args+=("-DUSE_DNS_SD=1")
+          fi
+
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DNO_MARCH_NATIVE=ON
+            -DNO_MARCH_NATIVE=ON \
+            "${args[@]}"
 
           cmake --build build --parallel
 
@@ -94,7 +109,7 @@ jobs:
           set "PATH=%~dp0bin;%PATH%"
           set "GST_PLUGIN_SYSTEM_PATH_1_0=%~dp0lib\gstreamer-1.0"
           set "GST_PLUGIN_SCANNER=%~dp0libexec\gstreamer-1.0\gst-plugin-scanner.exe"
-          "%~dp0bin\uxplay.exe" -n "Windows AirPlay" -pin
+          "%~dp0bin\uxplay.exe" -n "Windows AirPlay"
           pause
           EOF
 
@@ -104,4 +119,4 @@ jobs:
           name: UxPlay-${{ inputs.version }}-Windows-x64
           path: dist/
           compression-level: 6
-          retention-days: 14
+          retention-days: 90
