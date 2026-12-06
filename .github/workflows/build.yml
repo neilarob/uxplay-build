@@ -1,0 +1,101 @@
+name: Build official UxPlay for Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+
+    steps:
+      - name: Download official UxPlay source
+        uses: actions/checkout@v4
+        with:
+          repository: FDH2/UxPlay
+          ref: v1.73.7
+          persist-credentials: false
+
+      - name: Prepare Bonjour build libraries
+        shell: pwsh
+        run: |
+          vcpkg install mdnsresponder:x64-windows `
+            --x-install-root="$env:RUNNER_TEMP\vcpkg-installed"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to build mDNSResponder"
+          }
+
+          $root = "$env:RUNNER_TEMP\vcpkg-installed\x64-windows"
+          $sdk = "$env:RUNNER_TEMP\BonjourSDK"
+
+          New-Item -ItemType Directory -Force "$sdk\Include"
+          New-Item -ItemType Directory -Force "$sdk\Lib\x64"
+
+          Copy-Item "$root\include\dns_sd.h" "$sdk\Include"
+          Copy-Item "$root\lib\dnssd.lib" "$sdk\Lib\x64"
+
+          "BONJOUR_SDK_HOME=$sdk" >> $env:GITHUB_ENV
+
+      - name: Install MSYS2 and dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libplist
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-libav
+
+      - name: Compile UxPlay
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNO_MARCH_NATIVE=ON
+
+          cmake --build build --parallel
+
+      - name: Package Windows executable
+        shell: msys2 {0}
+        run: |
+          mkdir -p dist/bin dist/lib dist/libexec
+
+          cp build/uxplay.exe dist/bin/
+          cp /ucrt64/bin/*.dll dist/bin/
+
+          cp -r /ucrt64/lib/gstreamer-1.0 dist/lib/
+          cp -r /ucrt64/libexec/gstreamer-1.0 dist/libexec/
+          cp -r /ucrt64/share dist/
+
+          git archive --format=zip \
+            --output=dist/upstream-source.zip HEAD
+
+          cat > dist/Start-UxPlay.bat <<'EOF'
+          @echo off
+          cd /d "%~dp0"
+          set "PATH=%~dp0bin;%PATH%"
+          set "GST_PLUGIN_SYSTEM_PATH_1_0=%~dp0lib\gstreamer-1.0"
+          set "GST_PLUGIN_SCANNER=%~dp0libexec\gstreamer-1.0\gst-plugin-scanner.exe"
+          "%~dp0bin\uxplay.exe" -n "Windows AirPlay" -pin
+          pause
+          EOF
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: UxPlay-v1.73.7-Windows-x64
+          path: dist/
+          compression-level: 6
+          retention-days: 14
